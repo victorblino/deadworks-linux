@@ -16,7 +16,7 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
     private readonly Dictionary<string, Assembly> _sharedAssemblies;
 
     public PluginLoadContext(string pluginPath, Dictionary<string, Assembly> sharedAssemblies)
-        : base(isCollectible: true)
+        : base(Path.GetFileNameWithoutExtension(pluginPath), isCollectible: true)
     {
         _resolver = new AssemblyDependencyResolver(pluginPath);
         _sharedAssemblies = sharedAssemblies;
@@ -122,6 +122,7 @@ internal static partial class PluginLoader
         Server.ExtraMaps = () => DeadworksConfig.ServerBrowser.ExtraMaps;
         UIBootstrap.Initialize();
         SchemaCommands.Initialize();
+        AnimGraphCommands.Initialize();
         ServerBrowser.Initialize();
         PluginStateManager.Initialize();
         PluginRegistry.Resolve = () => _pluginSnapshot.Select(p => p.Name).ToArray();
@@ -363,6 +364,7 @@ internal static partial class PluginLoader
 
         // Stop the plugin's zones before OnUnload, like its timers below.
         ZoneRegistry.RemoveOwnedBy(entry.Context);
+        AnimOverrides.RemoveOwnedBy(entry.Context);
         CommandConverters.RemoveOwnedBy(entry.Context);
 
         foreach (var plugin in entry.Plugins)
@@ -423,7 +425,11 @@ internal static partial class PluginLoader
         _debounceTimer?.Change(500, Timeout.Infinite);
     }
 
-    private static void OnDebounceElapsed(object? state)
+    // Fires on a thread-pool thread, but OnUnload/OnLoad call into the engine, so reload on the game
+    // thread. A hibernating server runs no frames and reloads when someone joins.
+    private static void OnDebounceElapsed(object? state) => TimerEngine.EnqueueNextTick(ReloadPending);
+
+    private static void ReloadPending()
     {
         string[] paths;
         lock (_pendingReloads)
@@ -782,6 +788,7 @@ internal static partial class PluginLoader
         TimerRegistry.Clear();
         TimerEngine.Reset();
         ZoneRegistry.Clear();
+        AnimOverrides.RemoveAll();
 
         foreach (var entry in entries)
         {
